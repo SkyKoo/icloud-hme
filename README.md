@@ -143,6 +143,33 @@ export ICLOUD_HME_ADMIN_PASSWORD='your-strong-password'
 
 服务默认监听 `:8081`。浏览器打开 `http://localhost:8081` 进入管理界面（账号 / 别名 / 收件箱）。完整 API 契约见 [API.md](API.md)。
 
+## O 机器定时备份
+
+项目维护 `scripts/backup-config.py` 的备份清单，由 O 机器的 1Panel 调用固定入口
+`/opt/icloud-hme/tools/backup-config.py`。共享传输与校验库由 ogg 仓库维护，安装在
+`/opt/ogg-backup/cloud_config_backup.py`。后续功能增加本地持久化文件时，同步更新清单和验证。
+
+备份包括 `data/accounts.json`（Apple Cookie、App 专用密码、外部邮箱配置及账号状态）、
+`.env`、Compose、当前版本记录和备份入口脚本。账号数据目录的 UID/GID、权限同时保留；
+别名列表和邮件按请求从上游读取，本任务不下载邮件，也不备份旧归档或日志。
+采集前后检查文件稳定性，并校验 JSON；出现未经审查的新数据文件则停止上传。
+
+1Panel 主任务 `O-HME-Config-GoogleDrive` 每天北京时间 03:45 执行，独立密码加密至
+既有 Google Drive，保留 14 份。`O-HME-Config-Upload-GoogleDrive` 是主任务调用的上传
+辅助任务，需保持停用，不要删除。每次上传均下载、解密并比对内容及权限，成功后清理暂存。
+状态位于 `/opt/1panel/backup/ogg-hme-config`；pending 存在时先核对历史任务和云端副本，
+不能盲目重跑。恢复密码保存在 Mac 私有目录，禁止写入 Git。
+
+恢复时先解密到隔离目录，按 manifest 校验并保留数据目录/文件的 UID/GID 10001；
+不要覆盖运行中的服务数据。Apple Cookie 可能自然过期，恢复文件不保证上游登录仍然有效。
+部署、云端副本和密码位置详见 ogg 的 `operations/1panel-hme-backup-20261109/README.md`。
+
+本地验证（`PYTHONPATH` 指向同机 ogg 检出）：
+
+```sh
+PYTHONPATH=/path/to/ogg/deploy/backup python3 -B -m unittest discover -s scripts -p 'test_*.py'
+```
+
 ## API 接口
 
 > **认证**：除 `POST /api/auth/login` 与 `GET /api/auth/session` 外，所有 `/api` 接口都需要管理员会话 Cookie（`hme_session`）；非 GET/HEAD/OPTIONS 请求还需携带 `X-CSRF-Token` 请求头。完整契约与 curl 示例见 [API.md](API.md)。
