@@ -305,4 +305,78 @@ describe('AccountsPage', () => {
     await user.click(screen.getByRole('button', { name: /取消/ }))
     expect(deleted).toBe(false)
   })
+
+  it('iCloud 登录支持切换手机短信、发送短信验证码并携带 method/phone_id 验证', async () => {
+    const loginBodies: unknown[] = []
+    const sendBodies: unknown[] = []
+    let loginCalls = 0
+    server.use(
+      http.get('/api/accounts', () => HttpResponse.json({ success: true, data: accounts })),
+      http.post('/api/accounts/:id/login', async ({ request }) => {
+        loginBodies.push(await request.json())
+        loginCalls++
+        if (loginCalls === 1) {
+          return HttpResponse.json(
+            {
+              success: false,
+              code: 'OTP_REQUIRED',
+              message: '请输入验证码或切换手机短信',
+              data: {
+                has_trusted_devices: true,
+                active_method: 'trusteddevice',
+                trusted_phone_numbers: [
+                  { id: 1, number_with_dial_code: '+1 (•••) •••-••12', push_mode: 'sms' },
+                  { id: 2, number_with_dial_code: '+86 138••••5678', push_mode: 'sms' },
+                ],
+                code_length: 6,
+                auto_sent: true,
+              },
+            },
+            { status: 409 },
+          )
+        }
+        return HttpResponse.json({ success: true, data: accounts[0] })
+      }),
+      http.post('/api/accounts/:id/login/send-code', async ({ request }) => {
+        const body = (await request.json()) as { method: string; phone_id?: number }
+        sendBodies.push(body)
+        return HttpResponse.json({
+          success: true,
+          data: {
+            has_trusted_devices: true,
+            active_method: body.method,
+            active_phone_id: body.phone_id ?? 0,
+            auto_sent: true,
+          },
+        })
+      }),
+    )
+
+    renderPage()
+    await screen.findByText('活跃号')
+    const user = userEvent.setup()
+    await user.click(screen.getAllByRole('button', { name: /iCloud 登录/ })[0])
+    await user.type(screen.getByLabelText('密码'), 'synthetic-password')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '登录' }))
+
+    // 切到手机短信并选择第 2 个受信任手机号发送短信
+    const dialog = screen.getByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '手机短信' }))
+    const phoneSelect = within(dialog).getByLabelText('接收短信手机号')
+    await user.selectOptions(phoneSelect, '2')
+    await user.click(within(dialog).getByRole('button', { name: '发送短信验证码' }))
+
+    await waitFor(() => expect(sendBodies).toEqual([{ method: 'sms', phone_id: 2 }]))
+    expect(within(dialog).getByRole('status')).toHaveTextContent('+86 138••••5678')
+
+    await user.type(within(dialog).getByLabelText('验证码'), '654321')
+    await user.click(within(dialog).getByRole('button', { name: '验证' }))
+
+    await waitFor(() => expect(loginCalls).toBe(2))
+    expect(loginBodies).toEqual([
+      { password: 'synthetic-password' },
+      { otp_code: '654321', method: 'sms', phone_id: 2 },
+    ])
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
 })

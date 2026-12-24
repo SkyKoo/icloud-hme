@@ -38,7 +38,11 @@ func backendFail(c *gin.Context, err error) {
 		c.Header("Retry-After", retry)
 	}
 	if be.Stage != "" {
-		log.Printf("icloud_upstream_failed code=%s stage=%s upstream_status=%d retry_after=%q", be.Code, be.Stage, be.UpstreamStatus, retry)
+		if be.AppleCode != "" {
+			log.Printf("icloud_upstream_failed code=%s stage=%s upstream_status=%d apple_code=%s retry_after=%q", be.Code, be.Stage, be.UpstreamStatus, be.AppleCode, retry)
+		} else {
+			log.Printf("icloud_upstream_failed code=%s stage=%s upstream_status=%d retry_after=%q", be.Code, be.Stage, be.UpstreamStatus, retry)
+		}
 	}
-	c.AbortWithStatusJSON(be.Status, apiResp{Success: false, Code: be.Code, Message: be.Message, Stage: be.Stage, UpstreamStatus: be.UpstreamStatus, RetryAfter: retry})
+	c.AbortWithStatusJSON(be.Status, apiResp{Success: false, Code: be.Code, Message: be.Message, Data: be.Data, Stage: be.Stage, UpstreamStatus: be.UpstreamStatus, RetryAfter: retry})
 }

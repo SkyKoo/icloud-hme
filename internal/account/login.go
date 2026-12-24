@@ -12,10 +12,19 @@ import (
 const loginTTL = 5 * time.Minute
 const maxPendingLogins = 32
 const maxOTPAttempts = 5
+const maxOTPSends = 5
+
+// LoginOptions 指定二次验证通道（空值沿用会话默认通道）。
+type LoginOptions struct {
+	Method  string
+	PhoneID int
+}
 
 type loginClient interface {
 	Login(string, string, hme.OTPProvider) error
 	ContinueLogin(string) error
+	ContinueLoginWithMethod(string, string, int) error
+	RequestOTPCode(string, int) (*hme.TwoFactorOptions, error)
 	ValidateSession() error
 	AccountInfo() *hme.AccountInfo
 	GetCookies() map[string]string
@@ -27,6 +36,7 @@ type pendingLogin struct {
 	client   loginClient
 	expires  time.Time
 	attempts int
+	sends    int
 	timer    *time.Timer
 }
 
@@ -35,6 +45,11 @@ func expiredLogin() error { return &hme.LoginError{Stage: hme.LoginOTP, Kind: hm
 // LoginAccount 将两次 HTTP 请求绑定到同一个 Apple 登录。内存中仅保留临时认证状态，
 // 不保存密码或验证码；成功、超时或不可恢复的错误都会移除状态。
 func (m *Manager) LoginAccount(id, sessionID, password, otp string) (Summary, error) {
+	return m.LoginAccountWithOptions(id, sessionID, password, otp, LoginOptions{})
+}
+
+// LoginAccountWithOptions 支持在 2FA 验证阶段显式指定受信任设备或短信/语音通道。
+func (m *Manager) LoginAccountWithOptions(id, sessionID, password, otp string, opts LoginOptions) (Summary, error) {
 	snap, ok := m.GetAccount(id)
 	if !ok {
 		return Summary{}, fmt.Errorf("账号不存在")
@@ -94,7 +109,52 @@ func (m *Manager) LoginAccount(id, sessionID, password, otp string) (Summary, er
 		return Summary{}, expiredLogin()
 	}
 	pending.attempts++
-	return m.finishLoginAttempt(key, pending, pending.client.ContinueLogin(otp))
+	var err error
+	if opts.Method == "" && opts.PhoneID == 0 {
+		err = pending.client.ContinueLogin(otp)
+	} else {
+		err = pending.client.ContinueLoginWithMethod(otp, opts.Method, opts.PhoneID)
+	}
+	return m.finishLoginAttempt(key, pending, err)
+}
+
+// RequestLoginOTP 在进行中的 Apple 2FA 登录会话里发送或切换短信/语音/设备验证码。
+func (m *Manager) RequestLoginOTP(id, sessionID, method string, phoneID int) (*hme.TwoFactorOptions, error) {
+	if _, ok := m.GetAccount(id); !ok {
+		return nil, fmt.Errorf("账号不存在")
+	}
+	if sessionID == "" {
+		return nil, expiredLogin()
+	}
+	key := loginKey{id, sessionID}
+	m.loginMu.Lock()
+	pending := m.logins[key]
+	m.loginMu.Unlock()
+	if pending == nil {
+		return nil, expiredLogin()
+	}
+	pending.mu.Lock()
+	defer pending.mu.Unlock()
+	m.loginMu.Lock()
+	valid := m.logins[key] == pending && time.Now().Before(pending.expires)
+	m.loginMu.Unlock()
+	if !valid {
+		m.discardLogin(key, pending)
+		return nil, expiredLogin()
+	}
+	if pending.sends >= maxOTPSends {
+		return nil, &hme.LoginError{Stage: hme.LoginOTP, Kind: hme.LoginRateLimited}
+	}
+	pending.sends++
+	opts, err := pending.client.RequestOTPCode(method, phoneID)
+	if err != nil {
+		var failure *hme.LoginError
+		if errors.As(err, &failure) && failure.Kind == hme.LoginExpired {
+			m.discardLogin(key, pending)
+		}
+		return nil, err
+	}
+	return opts, nil
 }
 
 // 调用方持有 pending.mu；网络请求在全局锁外执行。

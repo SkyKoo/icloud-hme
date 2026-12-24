@@ -17,16 +17,18 @@ export function setCSRFToken(token: string | null): void {
   csrfToken = token
 }
 
-/** ApiError 携带 HTTP 状态与稳定错误码 */
+/** ApiError 携带 HTTP 状态、稳定错误码与可选结构化数据（如 2FA 通道） */
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly data?: unknown
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, data?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.data = data
   }
 }
 
@@ -97,6 +99,7 @@ export async function request<T>(
       typeof payload?.message === 'string' && payload.message
         ? payload.message
         : gatewayError ? `服务暂时不可用（HTTP ${resp.status}），请稍后重试` : '请求失败',
+      payload?.data,
     )
   }
   if (payload?.success !== true) {

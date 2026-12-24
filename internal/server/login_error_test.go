@@ -53,4 +53,22 @@ func TestTypedLoginFailureMappingAndSafeLogs(t *testing.T) {
 	if strings.Contains(logs.String(), "private-") || !strings.Contains(logs.String(), "stage=start kind=rejected upstream_status=403") {
 		t.Fatalf("bad diagnostic log: %s", logs.String())
 	}
+
+	// Numeric AppleCode is logged cleanly, and TwoFactorOptions is propagated on 409 OTP_REQUIRED.
+	logs.Reset()
+	smsErr := &hme.LoginError{
+		Stage:     hme.LoginOTP,
+		Kind:      hme.LoginOTPRequired,
+		Status:    409,
+		TwoFactor: &hme.TwoFactorOptions{HasTrustedDevices: false, ActiveMethod: "sms", ActivePhoneID: 1, TrustedPhoneNumbers: []hme.TrustedPhone{{ID: 1, NumberWithDialCode: "+1 (•••) •••-••12"}}},
+	}
+	gotSMS := classifyLoginErr(smsErr)
+	if gotSMS.Code != "OTP_REQUIRED" || gotSMS.Data == nil || !strings.Contains(gotSMS.Message, "短信") {
+		t.Fatalf("expected SMS TwoFactorOptions on OTP_REQUIRED: %#v", gotSMS)
+	}
+	invalidErr := &hme.LoginError{Stage: hme.LoginOTP, Kind: hme.LoginOTPInvalid, Status: 400, AppleCode: "-21669"}
+	logLoginFailure(invalidErr)
+	if !strings.Contains(logs.String(), "apple_code=-21669") {
+		t.Fatalf("expected apple_code=-21669 in log, got %s", logs.String())
+	}
 }

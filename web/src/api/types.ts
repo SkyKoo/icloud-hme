@@ -79,3 +79,20 @@ export interface LoginResult {
   csrf_token: string
   expires_at: string
 }
+
+/** Apple 受信任手机号（脱敏） */
+export interface TrustedPhone {
+  id: number
+  number_with_dial_code: string
+  push_mode?: 'sms' | 'voice' | string
+}
+
+/** Apple 2FA 可用通道 */
+export interface TwoFactorOptions {
+  has_trusted_devices: boolean
+  trusted_phone_numbers?: TrustedPhone[]
+  active_method: 'trusteddevice' | 'sms' | 'voice' | string
+  active_phone_id?: number
+  code_length?: number
+  auto_sent?: boolean
+}

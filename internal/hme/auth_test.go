@@ -77,6 +77,8 @@ func TestLoginFailureStages(t *testing.T) {
 					if tt.otp {
 						status = 409
 					}
+				case r.URL.Path == "/appleauth/auth":
+					body = `{}`
 				case strings.Contains(r.URL.Path, "verify/trusteddevice"):
 					stage = LoginOTP
 					status = 204
@@ -218,6 +220,9 @@ func TestOTPTokenSurvivesTrust(t *testing.T) {
 	}
 	state := &authState{}
 	c.httpc = &loginHTTPStub{HttpClient: c.httpc, respond: func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/appleauth/auth" {
+			return authResponse(r, 200, `{}`), nil
+		}
 		resp := authResponse(r, 204, "")
 		if strings.Contains(r.URL.Path, "verify/trusteddevice") {
 			resp.Header.Set("X-Apple-Session-Token", "synthetic-session-token")
@@ -349,5 +354,168 @@ func TestAuthenticateWebRejectsMissingToken(t *testing.T) {
 	err = c.authenticateWeb(&authState{})
 	if !errors.As(err, &failure) || failure.Kind != LoginInvalidResponse || failure.Stage != LoginWebSession {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestTwoFactorSMSSwitchAndPhoneVerification(t *testing.T) {
+	c, err := NewClient(nil, "icloud.com", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sentSMS, verifiedPhone bool
+	c.httpc = &loginHTTPStub{HttpClient: c.httpc, respond: func(r *http.Request) (*http.Response, error) {
+		resp := authResponse(r, 200, `{}`)
+		switch r.URL.Path {
+		case "/appleauth/auth/signin/init":
+			resp = authResponse(r, 200, `{"iteration":2,"salt":"c2FsdA==","b":"Ag==","c":"server-challenge","protocol":"s2k"}`)
+		case "/appleauth/auth/signin/complete":
+			resp = authResponse(r, 409, `{}`)
+			resp.Header.Set("X-Apple-ID-Session-Id", "sess-sms")
+			resp.Header.Set("scnt", "scnt-1")
+		case "/appleauth/auth":
+			resp = authResponse(r, 200, `{
+				"trustedPhoneNumbers": [
+					{"id": 1, "numberWithDialCode": "+1 (•••) •••-••12", "pushMode": "sms"},
+					{"id": 2, "numberWithDialCode": "+86 138••••5678", "pushMode": "sms"}
+				],
+				"noTrustedDevices": false,
+				"securityCode": {"length": 6}
+			}`)
+			resp.Header.Set("scnt", "scnt-2")
+		case "/appleauth/auth/verify/phone":
+			if r.Method != "PUT" || r.Header.Get("scnt") != "scnt-2" {
+				t.Fatalf("unexpected phone send request: method=%s scnt=%s", r.Method, r.Header.Get("scnt"))
+			}
+			var body struct {
+				PhoneNumber struct {
+					ID int `json:"id"`
+				} `json:"phoneNumber"`
+				Mode string `json:"mode"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.PhoneNumber.ID != 2 || body.Mode != "sms" {
+				t.Fatalf("wrong SMS dispatch payload: %+v", body)
+			}
+			sentSMS = true
+			resp = authResponse(r, 200, `{}`)
+			resp.Header.Set("scnt", "scnt-3")
+		case "/appleauth/auth/verify/phone/securitycode":
+			if r.Method != "POST" || r.Header.Get("scnt") != "scnt-3" {
+				t.Fatalf("unexpected phone verify request: method=%s scnt=%s", r.Method, r.Header.Get("scnt"))
+			}
+			var body struct {
+				PhoneNumber struct {
+					ID int `json:"id"`
+				} `json:"phoneNumber"`
+				SecurityCode struct {
+					Code string `json:"code"`
+				} `json:"securityCode"`
+				Mode string `json:"mode"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.SecurityCode.Code == "111111" {
+				resp = authResponse(r, 400, `{"serviceErrors":[{"code":"-21669","message":"private secret text"}]}`)
+				resp.Header.Set("scnt", "scnt-3")
+				return resp, nil
+			}
+			if body.PhoneNumber.ID != 2 || body.SecurityCode.Code != "654321" || body.Mode != "sms" {
+				t.Fatalf("wrong phone verify payload: %+v", body)
+			}
+			verifiedPhone = true
+			// Apple frequently returns HTTP 200 (not 204) for phone/securitycode!
+			resp = authResponse(r, 200, `{}`)
+			resp.Header.Set("X-Apple-Session-Token", "sms-session-token")
+			resp.Header.Set("scnt", "scnt-4")
+		case "/appleauth/auth/2sv/trust":
+			resp = authResponse(r, 204, "")
+			resp.Header.Set("X-Apple-TwoSV-Trust-Token", "sms-trust-token")
+		case "/setup/ws/1/accountLogin":
+			resp = authResponse(r, 200, `{"dsInfo":{"dsid":"999"}}`)
+			u, _ := url.Parse(c.Origin())
+			c.httpc.SetCookies(u, []*http.Cookie{{Name: "X-APPLE-WEBAUTH-TOKEN", Value: "sms-cookie", Path: "/"}})
+		}
+		return resp, nil
+	}}
+
+	err = c.Login("user@icloud.com", "pass", nil)
+	var loginErr *LoginError
+	if !errors.As(err, &loginErr) || loginErr.Kind != LoginOTPRequired || loginErr.TwoFactor == nil {
+		t.Fatalf("expected OTP_REQUIRED with TwoFactor options, got %v", err)
+	}
+	if !loginErr.TwoFactor.HasTrustedDevices || len(loginErr.TwoFactor.TrustedPhoneNumbers) != 2 {
+		t.Fatalf("unexpected 2FA options: %+v", loginErr.TwoFactor)
+	}
+
+	opts, err := c.RequestOTPCode(TwoFactorMethodSMS, 2)
+	if err != nil || !sentSMS || opts.ActiveMethod != TwoFactorMethodSMS || opts.ActivePhoneID != 2 {
+		t.Fatalf("RequestOTPCode SMS failed: opts=%+v err=%v", opts, err)
+	}
+
+	// Wrong code captures numeric AppleCode "-21669" without leaking error message text.
+	err = c.ContinueLogin("111111")
+	if !errors.As(err, &loginErr) || loginErr.Kind != LoginOTPInvalid || loginErr.AppleCode != "-21669" {
+		t.Fatalf("expected OTP_INVALID with apple_code=-21669, got %v", err)
+	}
+	if strings.Contains(loginErr.Error(), "private secret") {
+		t.Fatalf("leaked Apple error text: %s", loginErr.Error())
+	}
+
+	// Correct code uses active SMS phone (id=2) even without re-passing method/phoneID.
+	if err := c.ContinueLogin("654321"); err != nil {
+		t.Fatalf("SMS ContinueLogin failed: %v", err)
+	}
+	if !verifiedPhone || c.GetCookies()["X-APPLE-WEBAUTH-TOKEN"] != "sms-cookie" {
+		t.Fatal("SMS verification did not produce expected web cookie")
+	}
+}
+
+func TestNoTrustedDevicesAutoSelectsSMS(t *testing.T) {
+	c, err := NewClient(nil, "icloud.com", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.httpc = &loginHTTPStub{HttpClient: c.httpc, respond: func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/appleauth/auth/signin/init":
+			return authResponse(r, 200, `{"iteration":2,"salt":"c2FsdA==","b":"Ag==","c":"c1","protocol":"s2k"}`), nil
+		case "/appleauth/auth/signin/complete":
+			return authResponse(r, 409, `{}`), nil
+		case "/appleauth/auth":
+			return authResponse(r, 200, `{
+				"trustedPhoneNumbers": [{"id": 3, "numberWithDialCode": "+1 (•••) •••-••88", "pushMode": "sms"}],
+				"trustedPhoneNumber": {"id": 3, "numberWithDialCode": "+1 (•••) •••-••88", "pushMode": "sms"},
+				"noTrustedDevices": true,
+				"directMode": "sms"
+			}`), nil
+		case "/appleauth/auth/verify/phone/securitycode":
+			resp := authResponse(r, 200, `{}`)
+			resp.Header.Set("X-Apple-Session-Token", "tok")
+			return resp, nil
+		case "/appleauth/auth/2sv/trust":
+			resp := authResponse(r, 204, "")
+			resp.Header.Set("X-Apple-TwoSV-Trust-Token", "trust")
+			return resp, nil
+		case "/setup/ws/1/accountLogin":
+			return authResponse(r, 200, `{"dsInfo":{"dsid":"1"}}`), nil
+		default:
+			return authResponse(r, 200, `{}`), nil
+		}
+	}}
+
+	err = c.Login("nodevice@icloud.com", "pass", nil)
+	var loginErr *LoginError
+	if !errors.As(err, &loginErr) || loginErr.Kind != LoginOTPRequired || loginErr.TwoFactor == nil {
+		t.Fatalf("expected OTP_REQUIRED, got %v", err)
+	}
+	tf := loginErr.TwoFactor
+	if tf.HasTrustedDevices || tf.ActiveMethod != TwoFactorMethodSMS || tf.ActivePhoneID != 3 || !tf.AutoSent {
+		t.Fatalf("expected auto-selected SMS phone 3, got %+v", tf)
+	}
+	if err := c.ContinueLogin("987654"); err != nil {
+		t.Fatalf("auto-selected SMS ContinueLogin failed: %v", err)
 	}
 }

@@ -23,7 +23,9 @@ type BackendError struct {
 	Message        string
 	Stage          string
 	UpstreamStatus int
+	AppleCode      string
 	RetryAfter     string
+	Data           any
 }
 
 func (e *BackendError) Error() string { return e.Message }
@@ -56,7 +58,8 @@ type Backend interface {
 	UpdateCookies(string, string) (account.Summary, error)
 	SetAppPassword(string, string, string) (account.Summary, error)
 	SetMailbox(string, account.MailboxConfig) (account.Summary, error)
-	LoginAccount(string, string, string, string) (account.Summary, error)
+	LoginAccount(string, string, string, string, account.LoginOptions) (account.Summary, error)
+	RequestLoginOTP(string, string, string, int) (*hme.TwoFactorOptions, error)
 	RemoveAccount(string) bool
 	CreateAlias(string, string) (*hme.CreateResult, error)
 	ListAliases(string) ([]hme.Alias, error)
@@ -158,8 +161,8 @@ func (b *managerBackend) SetMailbox(id string, config account.MailboxConfig) (ac
 }
 
 // LoginAccount 使用 iCloud 密码登录账号,成功只返回 Summary,绝不返回 Cookies。
-func (b *managerBackend) LoginAccount(id, sessionID, password, otpCode string) (account.Summary, error) {
-	sum, err := b.mgr.LoginAccount(id, sessionID, password, otpCode)
+func (b *managerBackend) LoginAccount(id, sessionID, password, otpCode string, opts account.LoginOptions) (account.Summary, error) {
+	sum, err := b.mgr.LoginAccountWithOptions(id, sessionID, password, otpCode, opts)
 	if err != nil {
 		logLoginFailure(err)
 		failure := classifyLoginErr(err)
@@ -167,11 +170,30 @@ func (b *managerBackend) LoginAccount(id, sessionID, password, otpCode string) (
 		if errors.As(err, &login) {
 			failure.Stage = login.Stage.String()
 			failure.UpstreamStatus = login.Status
+			failure.AppleCode = login.AppleCode
 			failure.RetryAfter = hme.NormalizeRetryAfter(login.RetryAfter)
 		}
 		return account.Summary{}, failure
 	}
 	return sum, nil
+}
+
+// RequestLoginOTP 在进行中的 2FA 登录会话里触发发送或切换验证码通道。
+func (b *managerBackend) RequestLoginOTP(id, sessionID, method string, phoneID int) (*hme.TwoFactorOptions, error) {
+	opts, err := b.mgr.RequestLoginOTP(id, sessionID, method, phoneID)
+	if err != nil {
+		logLoginFailure(err)
+		failure := classifyLoginErr(err)
+		var login *hme.LoginError
+		if errors.As(err, &login) {
+			failure.Stage = login.Stage.String()
+			failure.UpstreamStatus = login.Status
+			failure.AppleCode = login.AppleCode
+			failure.RetryAfter = hme.NormalizeRetryAfter(login.RetryAfter)
+		}
+		return nil, failure
+	}
+	return opts, nil
 }
 
 // classifyLoginErr 把 iCloud 登录错误映射为稳定错误。
@@ -184,11 +206,19 @@ func classifyLoginErr(err error) *BackendError {
 		}
 		switch failure.Kind {
 		case hme.LoginOTPRequired:
-			return &BackendError{Status: 409, Code: "OTP_REQUIRED", Message: "请输入 Apple 受信任设备上的验证码"}
+			msg := "请输入 Apple 受信任设备上的验证码"
+			if failure.TwoFactor != nil {
+				if !failure.TwoFactor.HasTrustedDevices && len(failure.TwoFactor.TrustedPhoneNumbers) > 0 {
+					msg = "该账号未绑定受信任 Apple 设备，请输入手机短信验证码"
+				} else if len(failure.TwoFactor.TrustedPhoneNumbers) > 0 {
+					msg = "请输入 Apple 受信任设备上的验证码，或切换为手机短信验证"
+				}
+			}
+			return &BackendError{Status: 409, Code: "OTP_REQUIRED", Message: msg, Data: failure.TwoFactor}
 		case hme.LoginExpired:
 			return &BackendError{Status: 409, Code: "ICLOUD_LOGIN_EXPIRED", Message: "本次登录已结束或超时，请重新输入 Apple 账户密码获取新验证码"}
 		case hme.LoginOTPInvalid:
-			return &BackendError{Status: 401, Code: "OTP_INVALID", Message: "Apple 未接受验证码，请检查最新验证码后重试"}
+			return &BackendError{Status: 401, Code: "OTP_INVALID", Message: "Apple 未接受验证码，请确认验证方式与最新 6 位验证码后重试"}
 		case hme.LoginTermsRequired:
 			return &BackendError{Status: 400, Code: "ICLOUD_LOGIN_ACTION_REQUIRED", Message: "请先在 Apple 官方网站登录并完成账户提示或条款确认"}
 		case hme.LoginRateLimited:
@@ -207,10 +237,14 @@ func classifyLoginErr(err error) *BackendError {
 	return &BackendError{Status: 502, Code: "ICLOUD_LOGIN_FAILED", Message: "iCloud 登录未完成，请检查账号配置或稍后重试"}
 }
 
-// 不记录原始 error：它可能含邮箱、代理密码、URL 参数或 Apple 响应体。
+// 不记录原始 error：它可能含邮箱、代理密码、URL 参数或 Apple 响应体；仅附加纯数字 Apple 错误码。
 func logLoginFailure(err error) {
 	var failure *hme.LoginError
 	if errors.As(err, &failure) {
+		if failure.AppleCode != "" {
+			log.Printf("icloud_login_failed stage=%s kind=%s upstream_status=%d apple_code=%s", failure.Stage, failure.Kind, failure.Status, failure.AppleCode)
+			return
+		}
 		log.Printf("icloud_login_failed stage=%s kind=%s upstream_status=%d", failure.Stage, failure.Kind, failure.Status)
 		return
 	}

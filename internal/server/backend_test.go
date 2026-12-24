@@ -35,7 +35,12 @@ type fakeBackend struct {
 	loginSession  string
 	loginPassword string
 	loginOTP      string
+	loginOpts     account.LoginOptions
 	loginErr      error
+	sendMethod    string
+	sendPhoneID   int
+	sendOpts      *hme.TwoFactorOptions
+	sendErr       error
 	removedID     string
 	removedOK     bool
 
@@ -96,8 +101,8 @@ func (f *fakeBackend) SetMailbox(id string, config account.MailboxConfig) (accou
 	return f.accounts[0], nil
 }
 
-func (f *fakeBackend) LoginAccount(id, sessionID, password, otp string) (account.Summary, error) {
-	f.loginID, f.loginSession, f.loginPassword, f.loginOTP = id, sessionID, password, otp
+func (f *fakeBackend) LoginAccount(id, sessionID, password, otp string, opts account.LoginOptions) (account.Summary, error) {
+	f.loginID, f.loginSession, f.loginPassword, f.loginOTP, f.loginOpts = id, sessionID, password, otp, opts
 	if f.loginErr != nil {
 		return account.Summary{}, f.loginErr
 	}
@@ -105,6 +110,22 @@ func (f *fakeBackend) LoginAccount(id, sessionID, password, otp string) (account
 		return account.Summary{}, fmt.Errorf("fake: 登录失败")
 	}
 	return f.accounts[0], nil
+}
+
+func (f *fakeBackend) RequestLoginOTP(id, sessionID, method string, phoneID int) (*hme.TwoFactorOptions, error) {
+	f.loginID, f.loginSession, f.sendMethod, f.sendPhoneID = id, sessionID, method, phoneID
+	if f.sendErr != nil {
+		return nil, f.sendErr
+	}
+	if f.sendOpts != nil {
+		return f.sendOpts, nil
+	}
+	return &hme.TwoFactorOptions{
+		HasTrustedDevices: true,
+		ActiveMethod:      method,
+		ActivePhoneID:     phoneID,
+		AutoSent:          true,
+	}, nil
 }
 
 func (f *fakeBackend) RemoveAccount(id string) bool {

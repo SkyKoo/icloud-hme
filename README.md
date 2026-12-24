@@ -117,10 +117,10 @@ go build -o icloud-hme .
 
 > **提示:** 也可以通过管理界面的「账号」页面动态添加账号，无需手动编辑 JSON 文件。`cookies`、`app_password`、`proxy` 都是可选的。
 
-“iCloud 登录”使用 Apple 账户的登录密码，按需输入受信任设备验证码，成功后保存
+“iCloud 登录”使用 Apple 账户的登录密码，按需通过受信任设备或手机短信输入验证码，成功后保存
 Cookie 供别名管理使用；App 专用密码用于 IMAP 收信，不能替代此登录。
 登录失败会显示对应阶段，验证码错误可在窗口中重试，不会退出管理台。
-服务端登录诊断仅记录阶段、类别与状态码，主密码不写入账号配置，调试模式也不输出
+服务端登录诊断仅记录阶段、类别、上游状态码与脱敏后的 Apple 数字错误码，主密码不写入账号配置，调试模式也不输出
 Cookie 或请求头。此流程依赖 Apple 的网页登录接口，模拟测试通过不代表每个真实账号
 都能登录；受到上游限制时可在 iCloud 官网登录，再通过“更新 Cookie”提供新会话。
 
@@ -308,7 +308,7 @@ POST /api/accounts
 使用已登录的管理台会话与 CSRF token 调用 `POST /api/accounts/:id/login`：
 
 1. 提交 `{"password":"Apple 账户登录密码"}`，这里使用常规密码，而非 App 专用密码。
-2. 若返回 `409 OTP_REQUIRED`，在同一管理台会话中提交 `{"otp_code":"123456"}`。
+2. 若返回 `409 OTP_REQUIRED`，响应 `data` 会列出可用的验证方式与脱敏受信任手机号；可直接提交 `{"otp_code":"123456"}`，或先调用 `POST /api/accounts/:id/login/send-code` 切换/发送短信验证码后再附带 `method`/`phone_id` 提交 `otp_code`。
    验证码沿用首次认证状态，不重复提交密码。
 3. 成功后只返回账号安全摘要（如 `id`、`has_cookies`），新 Cookie 校验成功后由服务端保存，响应不包含 Cookie。
 

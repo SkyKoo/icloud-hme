@@ -267,13 +267,29 @@ func TestAccountLoginOTPOnlyUsesAdminSession(t *testing.T) {
 			t.Fatal("OTP failed to continue under current admin session")
 		}
 	}
-	for _, body := range []string{`{"otp_code":"123"}`, `{"otp_code":"abcdef"}`, `{}`} {
+	for _, body := range []string{`{"otp_code":"123"}`, `{"otp_code":"abcdef"}`, `{}`, `{"otp_code":"123456","method":"bogus"}`, `{"otp_code":"123456","phone_id":-1}`} {
 		req := authedReq(t, ts, "POST", "/api/accounts/synthetic/login", body)
 		req.AddCookie(&http.Cookie{Name: "hme_session", Value: sess})
 		req.Header.Set("X-CSRF-Token", csrf)
 		status, _, _ := do(t, req)
 		if status != 400 {
-			t.Fatal("invalid OTP accepted")
+			t.Fatalf("invalid OTP payload %s accepted with %d", body, status)
 		}
+	}
+
+	// SMS send-code + SMS OTP submit
+	req := authedReq(t, ts, "POST", "/api/accounts/synthetic/login/send-code", `{"method":"sms","phone_id":2}`)
+	req.AddCookie(&http.Cookie{Name: "hme_session", Value: sess})
+	req.Header.Set("X-CSRF-Token", csrf)
+	status, body, _ := do(t, req)
+	if status != 200 || f.sendMethod != "sms" || f.sendPhoneID != 2 || !strings.Contains(body, `"active_method":"sms"`) {
+		t.Fatalf("send-code failed: status=%d method=%q phone=%d body=%s", status, f.sendMethod, f.sendPhoneID, body)
+	}
+	req = authedReq(t, ts, "POST", "/api/accounts/synthetic/login", `{"otp_code":"654321","method":"sms","phone_id":2}`)
+	req.AddCookie(&http.Cookie{Name: "hme_session", Value: sess})
+	req.Header.Set("X-CSRF-Token", csrf)
+	status, _, _ = do(t, req)
+	if status != 200 || f.loginOTP != "654321" || f.loginOpts.Method != "sms" || f.loginOpts.PhoneID != 2 {
+		t.Fatalf("SMS OTP login failed: status=%d opts=%+v", status, f.loginOpts)
 	}
 }

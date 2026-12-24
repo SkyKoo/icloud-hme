@@ -699,6 +699,41 @@ td .cell-secondary {
   white-space: nowrap;
 }
 
+/* ─── iCloud 登录 2FA 通道切换与短信发送 ─── */
+.twofa-label {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.twofa-methods {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.twofa-phone-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.twofa-phone-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.twofa-phone-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.twofa-resend-row {
+  margin-bottom: var(--space-3);
+}
+
 .inbox-clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;

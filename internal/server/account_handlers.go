@@ -180,6 +180,17 @@ func (s *Server) setMailboxHandler(c *gin.Context) {
 type loginAccountReq struct {
 	Password string `json:"password"`
 	OTPCode  string `json:"otp_code"`
+	Method   string `json:"method"`
+	PhoneID  int    `json:"phone_id"`
+}
+
+func isValidTwoFactorMethod(m string) bool {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "", "trusteddevice", "sms", "voice":
+		return true
+	default:
+		return false
+	}
 }
 
 // loginAccountHandler 处理 POST /api/accounts/:id/login。
@@ -192,6 +203,10 @@ func (s *Server) loginAccountHandler(c *gin.Context) {
 		failCode(c, http.StatusBadRequest, "VALIDATION_ERROR", "参数错误: 请输入密码或本次登录的验证码")
 		return
 	}
+	if !isValidTwoFactorMethod(req.Method) || req.PhoneID < 0 {
+		failCode(c, http.StatusBadRequest, "VALIDATION_ERROR", "参数错误: 无效的验证方式")
+		return
+	}
 	if req.OTPCode != "" {
 		if len(req.OTPCode) != 6 || strings.IndexFunc(req.OTPCode, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			failCode(c, http.StatusBadRequest, "VALIDATION_ERROR", "请输入 6 位数字验证码")
@@ -200,12 +215,42 @@ func (s *Server) loginAccountHandler(c *gin.Context) {
 		// 兼容旧页面的请求，但续接只使用验证码，绝不重新提交密码。
 		req.Password = ""
 	}
-	sum, err := s.be.LoginAccount(id, c.GetString("session_id"), req.Password, req.OTPCode)
+	sum, err := s.be.LoginAccount(id, c.GetString("session_id"), req.Password, req.OTPCode, account.LoginOptions{
+		Method:  strings.ToLower(strings.TrimSpace(req.Method)),
+		PhoneID: req.PhoneID,
+	})
 	if err != nil {
 		backendFail(c, err)
 		return
 	}
 	ok(c, sum)
+}
+
+type sendLoginOTPReq struct {
+	Method  string `json:"method"`
+	PhoneID int    `json:"phone_id"`
+}
+
+// sendLoginOTPHandler 处理 POST /api/accounts/:id/login/send-code，
+// 在进行中的 2FA 会话里切换或发送手机短信/语音/受信任设备验证码。
+func (s *Server) sendLoginOTPHandler(c *gin.Context) {
+	id := c.Param("id")
+	var req sendLoginOTPReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failCode(c, http.StatusBadRequest, "VALIDATION_ERROR", "参数错误: 请选择验证方式")
+		return
+	}
+	method := strings.ToLower(strings.TrimSpace(req.Method))
+	if method == "" || !isValidTwoFactorMethod(method) || req.PhoneID < 0 {
+		failCode(c, http.StatusBadRequest, "VALIDATION_ERROR", "参数错误: 验证方式仅支持 trusteddevice、sms 或 voice")
+		return
+	}
+	opts, err := s.be.RequestLoginOTP(id, c.GetString("session_id"), method, req.PhoneID)
+	if err != nil {
+		backendFail(c, err)
+		return
+	}
+	ok(c, opts)
 }
 
 // removeAccountHandler 处理 DELETE /api/accounts/:id。

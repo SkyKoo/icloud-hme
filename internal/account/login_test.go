@@ -13,17 +13,36 @@ import (
 )
 
 type stubLoginClient struct {
-	starts, verifies atomic.Int32
-	validateErr      error
-	block, entered   chan struct{}
+	starts, verifies, sends atomic.Int32
+	lastMethod              string
+	lastPhoneID             int
+	validateErr             error
+	block, entered          chan struct{}
 }
 
 func (c *stubLoginClient) Login(_, _ string, _ hme.OTPProvider) error {
 	c.starts.Add(1)
-	return &hme.LoginError{Stage: hme.LoginOTP, Kind: hme.LoginOTPRequired}
+	return &hme.LoginError{
+		Stage: hme.LoginOTP,
+		Kind:  hme.LoginOTPRequired,
+		TwoFactor: &hme.TwoFactorOptions{
+			HasTrustedDevices: true,
+			ActiveMethod:      hme.TwoFactorMethodDevice,
+			TrustedPhoneNumbers: []hme.TrustedPhone{
+				{ID: 1, NumberWithDialCode: "+1 (•••) •••-••12", PushMode: hme.TwoFactorMethodSMS},
+			},
+			CodeLength: 6,
+			AutoSent:   true,
+		},
+	}
 }
 func (c *stubLoginClient) ContinueLogin(code string) error {
+	return c.ContinueLoginWithMethod(code, "", 0)
+}
+func (c *stubLoginClient) ContinueLoginWithMethod(code, method string, phoneID int) error {
 	c.verifies.Add(1)
+	c.lastMethod = method
+	c.lastPhoneID = phoneID
 	if c.entered != nil {
 		close(c.entered)
 		<-c.block
@@ -32,6 +51,17 @@ func (c *stubLoginClient) ContinueLogin(code string) error {
 		return &hme.LoginError{Stage: hme.LoginOTP, Kind: hme.LoginOTPInvalid}
 	}
 	return nil
+}
+func (c *stubLoginClient) RequestOTPCode(method string, phoneID int) (*hme.TwoFactorOptions, error) {
+	c.sends.Add(1)
+	c.lastMethod = method
+	c.lastPhoneID = phoneID
+	return &hme.TwoFactorOptions{
+		HasTrustedDevices: true,
+		ActiveMethod:      method,
+		ActivePhoneID:     phoneID,
+		AutoSent:          true,
+	}, nil
 }
 func (c *stubLoginClient) ValidateSession() error        { return c.validateErr }
 func (c *stubLoginClient) AccountInfo() *hme.AccountInfo { return nil }
@@ -178,5 +208,26 @@ func TestConcurrentOTPIsNotReplayed(t *testing.T) {
 	}
 	if success != 1 || expired != 1 || c.verifies.Load() != 1 {
 		t.Fatal("concurrent OTP replayed")
+	}
+}
+
+func TestRequestLoginOTPAndVerifyWithSMSMethod(t *testing.T) {
+	m, c, id := loginTestManager(t)
+	_, err := m.LoginAccount(id, "admin-session", "synthetic-password", "")
+	requireLoginKind(t, err, hme.LoginOTPRequired)
+
+	// Other session cannot trigger SMS send.
+	_, err = m.RequestLoginOTP(id, "other-session", hme.TwoFactorMethodSMS, 1)
+	requireLoginKind(t, err, hme.LoginExpired)
+
+	opts, err := m.RequestLoginOTP(id, "admin-session", hme.TwoFactorMethodSMS, 1)
+	if err != nil || opts == nil || opts.ActiveMethod != hme.TwoFactorMethodSMS || opts.ActivePhoneID != 1 {
+		t.Fatalf("RequestLoginOTP failed: opts=%+v err=%v", opts, err)
+	}
+	if _, err := m.LoginAccountWithOptions(id, "admin-session", "", "654321", LoginOptions{Method: hme.TwoFactorMethodSMS, PhoneID: 1}); err != nil {
+		t.Fatalf("SMS OTP verify failed: %v", err)
+	}
+	if c.sends.Load() != 1 || c.lastMethod != hme.TwoFactorMethodSMS || c.lastPhoneID != 1 {
+		t.Fatalf("unexpected client state: sends=%d method=%q phoneID=%d", c.sends.Load(), c.lastMethod, c.lastPhoneID)
 	}
 }

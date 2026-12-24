@@ -202,7 +202,8 @@ X-CSRF-Token: <token>
 {"password": "用户的常规iCloud密码"}
 ```
 
-- 首次只提交 `password`。收到 `409 OTP_REQUIRED` 后，在同一管理台会话中再次调用此端点，提交 `{"otp_code":"123456"}`，不需要再次提交密码。
+- 首次只提交 `password`。收到 `409 OTP_REQUIRED` 时，响应 `data` 返回可用双重认证通道（`has_trusted_devices`、`trusted_phone_numbers`、`active_method`、`active_phone_id`、`code_length`、`auto_sent`）。在同一管理台会话中再次调用此端点，提交 `{"otp_code":"123456"}`（使用手机短信/语音时附带 `"method":"sms"|"voice"` 与 `"phone_id":1`），不需要再次提交密码。
+- 如需切换通道、触发短信/语音验证码或重新推送到受信任设备，可在同一会话调用 `POST /api/accounts/:id/login/send-code`（需 `X-CSRF-Token`），提交 `{"method":"sms","phone_id":1}` 或 `{"method":"trusteddevice"}`；每次登录流程最多触发 5 次发送。
 - 验证码续接首次认证的客户端与 Cookie jar，不会重启密码登录。临时状态只保存在内存中，绑定管理台会话与账号，5 分钟过期，最多尝试 5 次验证码；同时最多保留 32 个登录流程。
 - 过期、服务重启、已完成或找不到本次登录：`409 ICLOUD_LOGIN_EXPIRED`，需重新从密码步骤开始。
 - 需要 OTP：`409 OTP_REQUIRED`
