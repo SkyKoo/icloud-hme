@@ -140,14 +140,11 @@ func WrapLoginError(stage LoginStage, err error) *LoginError {
 		switch response.StatusCode {
 		case 423, 429:
 			result.Kind = LoginRateLimited
-		case 401, 403, 421:
+		case 400, 401, 403, 421, 422:
 			result.Kind = LoginRejected
 		}
 		if stage == LoginOTP && (response.StatusCode == 400 || response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode == 422) {
 			result.Kind = LoginOTPInvalid
-		}
-		if stage == LoginOTPSend && response.StatusCode == 400 {
-			result.Kind = LoginRejected
 		}
 	}
 	var upstream *UpstreamError

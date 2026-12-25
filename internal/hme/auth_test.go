@@ -27,25 +27,27 @@ func authResponse(r *http.Request, status int, body string) *http.Response {
 
 func TestLoginFailureStages(t *testing.T) {
 	cases := []struct {
-		name   string
-		stage  LoginStage
-		status int
-		body   string
-		otp    bool
-		kind   LoginFailure
+		name      string
+		stage     LoginStage
+		status    int
+		body      string
+		otp       bool
+		kind      LoginFailure
+		appleCode string
 	}{
-		{"start forbidden", LoginStart, 403, "private-cookie", false, LoginRejected},
-		{"federate unauthorized", LoginFederate, 401, "private-account", false, LoginRejected},
-		{"challenge forbidden", LoginPassword, 403, "private-response", false, LoginRejected},
-		{"challenge HTML", LoginPassword, 200, "<html>private-token</html>", false, LoginInvalidResponse},
-		{"challenge missing fields", LoginPassword, 200, `{}`, false, LoginInvalidResponse},
-		{"password rejected", LoginComplete, 401, "private-password", false, LoginRejected},
-		{"terms", LoginComplete, 412, "private-response", false, LoginTermsRequired},
-		{"OTP needed", LoginComplete, 409, "private-response", false, LoginOTPRequired},
-		{"OTP wrong", LoginOTP, 400, "private-otp", true, LoginOTPInvalid},
-		{"OTP throttled", LoginOTP, 429, "private-otp", true, LoginRateLimited},
-		{"trust unavailable", LoginTrust, 503, "private-token", false, LoginUnavailable},
-		{"session rejected", LoginWebSession, 421, "private-token", false, LoginRejected},
+		{"start forbidden", LoginStart, 403, "private-cookie", false, LoginRejected, ""},
+		{"federate unauthorized", LoginFederate, 401, "private-account", false, LoginRejected, ""},
+		{"challenge forbidden", LoginPassword, 403, "private-response", false, LoginRejected, ""},
+		{"challenge rejected with apple code", LoginPassword, 400, `{"iteration":0,"serviceErrors":[{"code":"-900007","message":"private-detail"}]}`, false, LoginRejected, "-900007"},
+		{"challenge HTML", LoginPassword, 200, "<html>private-token</html>", false, LoginInvalidResponse, ""},
+		{"challenge missing fields", LoginPassword, 200, `{}`, false, LoginInvalidResponse, ""},
+		{"password rejected", LoginComplete, 401, "private-password", false, LoginRejected, ""},
+		{"terms", LoginComplete, 412, "private-response", false, LoginTermsRequired, ""},
+		{"OTP needed", LoginComplete, 409, "private-response", false, LoginOTPRequired, ""},
+		{"OTP wrong", LoginOTP, 400, "private-otp", true, LoginOTPInvalid, ""},
+		{"OTP throttled", LoginOTP, 429, "private-otp", true, LoginRateLimited, ""},
+		{"trust unavailable", LoginTrust, 503, "private-token", false, LoginUnavailable, ""},
+		{"session rejected", LoginWebSession, 421, "private-token", false, LoginRejected, ""},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -118,8 +120,8 @@ func TestLoginFailureStages(t *testing.T) {
 			if tt.kind == LoginInvalidResponse {
 				status = 0
 			}
-			if got.Stage != stage || got.Kind != tt.kind || got.Status != status {
-				t.Fatalf("wrong diagnostic: %v", got)
+			if got.Stage != stage || got.Kind != tt.kind || got.Status != status || got.AppleCode != tt.appleCode {
+				t.Fatalf("wrong diagnostic: %v (want appleCode=%q)", got, tt.appleCode)
 			}
 			if strings.Contains(got.Error(), "private-") || strings.Contains(got.Error(), "test@example.com") {
 				t.Fatal("diagnostic leaked sensitive data")

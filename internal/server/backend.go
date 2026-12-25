@@ -204,6 +204,9 @@ func classifyLoginErr(err error) *BackendError {
 		if failure.Status != 0 {
 			detail += fmt.Sprintf("，Apple HTTP %d", failure.Status)
 		}
+		if failure.AppleCode != "" {
+			detail += fmt.Sprintf("，错误码 %s", failure.AppleCode)
+		}
 		switch failure.Kind {
 		case hme.LoginOTPRequired:
 			msg := "请输入 Apple 受信任设备上的验证码"
@@ -218,7 +221,11 @@ func classifyLoginErr(err error) *BackendError {
 		case hme.LoginExpired:
 			return &BackendError{Status: 409, Code: "ICLOUD_LOGIN_EXPIRED", Message: "本次登录已结束或超时，请重新输入 Apple 账户密码获取新验证码"}
 		case hme.LoginOTPInvalid:
-			return &BackendError{Status: 401, Code: "OTP_INVALID", Message: "Apple 未接受验证码，请确认验证方式与最新 6 位验证码后重试"}
+			msg := "Apple 未接受验证码，请确认验证方式与最新 6 位验证码后重试"
+			if failure.AppleCode != "" {
+				msg += fmt.Sprintf("（错误码 %s）", failure.AppleCode)
+			}
+			return &BackendError{Status: 401, Code: "OTP_INVALID", Message: msg}
 		case hme.LoginTermsRequired:
 			return &BackendError{Status: 400, Code: "ICLOUD_LOGIN_ACTION_REQUIRED", Message: "请先在 Apple 官方网站登录并完成账户提示或条款确认"}
 		case hme.LoginRateLimited:

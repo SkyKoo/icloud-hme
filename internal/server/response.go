@@ -17,6 +17,7 @@ type apiResp struct {
 	Data           any    `json:"data,omitempty"`
 	Stage          string `json:"stage,omitempty"`
 	UpstreamStatus int    `json:"upstream_status,omitempty"`
+	AppleCode      string `json:"apple_code,omitempty"`
 	RetryAfter     string `json:"retry_after,omitempty"`
 }
 
@@ -44,5 +45,5 @@ func backendFail(c *gin.Context, err error) {
 			log.Printf("icloud_upstream_failed code=%s stage=%s upstream_status=%d retry_after=%q", be.Code, be.Stage, be.UpstreamStatus, retry)
 		}
 	}
-	c.AbortWithStatusJSON(be.Status, apiResp{Success: false, Code: be.Code, Message: be.Message, Data: be.Data, Stage: be.Stage, UpstreamStatus: be.UpstreamStatus, RetryAfter: retry})
+	c.AbortWithStatusJSON(be.Status, apiResp{Success: false, Code: be.Code, Message: be.Message, Data: be.Data, Stage: be.Stage, UpstreamStatus: be.UpstreamStatus, AppleCode: be.AppleCode, RetryAfter: retry})
 }

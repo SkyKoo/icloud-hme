@@ -67,8 +67,27 @@ func TestTypedLoginFailureMappingAndSafeLogs(t *testing.T) {
 		t.Fatalf("expected SMS TwoFactorOptions on OTP_REQUIRED: %#v", gotSMS)
 	}
 	invalidErr := &hme.LoginError{Stage: hme.LoginOTP, Kind: hme.LoginOTPInvalid, Status: 400, AppleCode: "-21669"}
+	gotInvalid := classifyLoginErr(invalidErr)
+	if gotInvalid.Status != 401 || gotInvalid.Code != "OTP_INVALID" || !strings.Contains(gotInvalid.Message, "-21669") {
+		t.Fatalf("expected OTP_INVALID with apple code, got %#v", gotInvalid)
+	}
 	logLoginFailure(invalidErr)
 	if !strings.Contains(logs.String(), "apple_code=-21669") {
 		t.Fatalf("expected apple_code=-21669 in log, got %s", logs.String())
+	}
+
+	// password_challenge 400 (-900007) maps to 401 ICLOUD_LOGIN_REJECTED (not 502) and surfaces the numeric Apple code.
+	logs.Reset()
+	initRejected := &hme.LoginError{Stage: hme.LoginPassword, Kind: hme.LoginRejected, Status: 400, AppleCode: "-900007"}
+	gotInit := classifyLoginErr(initRejected)
+	if gotInit.Status != 401 || gotInit.Code != "ICLOUD_LOGIN_REJECTED" ||
+		!strings.Contains(gotInit.Message, "获取密码验证参数") ||
+		!strings.Contains(gotInit.Message, "Apple HTTP 400") ||
+		!strings.Contains(gotInit.Message, "-900007") {
+		t.Fatalf("expected 401 ICLOUD_LOGIN_REJECTED with -900007, got %#v", gotInit)
+	}
+	logLoginFailure(initRejected)
+	if !strings.Contains(logs.String(), "stage=password_challenge kind=rejected upstream_status=400 apple_code=-900007") {
+		t.Fatalf("expected -900007 in login log, got %s", logs.String())
 	}
 }
